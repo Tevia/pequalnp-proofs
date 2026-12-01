@@ -50,7 +50,8 @@ def generate(template_text, module_name, T, k, sel_enc, gates, out_wire, n=7):
     src = template_text
     assert TEMPLATE_MODULE in src and str(TEMPLATE_T) in src
     # 1. packed data
-    data = [sel_enc["AA"], sel_enc["HX"], sel_enc["HY"]] + list(sel_enc["rawP"]) + [sel_enc["TG"]] + [0] * 14
+    raw = list(sel_enc["rawP"]) + [0] * (7 - len(sel_enc["rawP"]))   # bigNat_3..9 hold the input columns (unused ones 0)
+    data = [sel_enc["AA"], sel_enc["HX"], sel_enc["HY"]] + raw + [sel_enc["TG"]] + [0] * 14
     assert len(data) == 25
     for i, v in enumerate(data):
         src, c = re.subn(rf"^def bigNat_{i} : Nat := .*$", f"def bigNat_{i} : Nat := {fmt_nat(v)}", src, count=1, flags=re.M)
@@ -62,7 +63,7 @@ def generate(template_text, module_name, T, k, sel_enc, gates, out_wire, n=7):
         src, c = re.subn(rf"^def {name} : List \(ℕ × ℕ\) := \[.*\]$", f"def {name} : List (ℕ × ℕ) := {lst}", src, count=1, flags=re.M); assert c == 1
     # 3. formula
     f_expr, ef_expr = formulas(T, n)
-    src, c = re.subn(r"^def f \(x : Fin 7 → Bool\) : Bool := .*$", f"def f (x : Fin 7 → Bool) : Bool := {f_expr}", src, count=1, flags=re.M); assert c == 1
+    src, c = re.subn(r"^def f \(x : Fin 7 → Bool\) : Bool := .*$", f"def f (x : Fin 7 → Bool) : Bool := {f_expr}", src, count=1, flags=re.M); assert c == 1  # arity fixed below
     src, c = re.subn(r"^def EF : ℕ := .*$", f"def EF : ℕ := {ef_expr}", src, count=1, flags=re.M); assert c == 1
     # 4. case theorems and root lemma (K = k - 1)
     start = src.index("set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\ntheorem k10t0ok")
@@ -87,5 +88,17 @@ def generate(template_text, module_name, T, k, sel_enc, gates, out_wire, n=7):
     # 7. target table and module name
     src = src.replace(str(TEMPLATE_T), str(T))
     src = src.replace(TEMPLATE_MODULE, module_name)
+    # 8. arity other than 7: only the final section (formula, bridges, target, value) mentions it
+    if n != 7:
+        assert n < 7
+        cut = src.index("def f (x : Fin 7 → Bool)")
+        head, tail = src[:cut], src[cut:]
+        tail = tail.replace("Fin 7", f"Fin {n}").replace("rawP.length = 7", f"rawP.length = {n}")
+        tail = tail.replace("HasCircuitSize 7 ", f"HasCircuitSize {n} ")
+        raw_old = "def rawP : List ℕ := [bigNat_3, bigNat_4, bigNat_5, bigNat_6, bigNat_7, bigNat_8, bigNat_9]"
+        assert head.count(raw_old) == 1
+        head = head.replace(raw_old, "def rawP : List ℕ := [" + ", ".join(f"bigNat_{3 + i}" for i in range(n)) + "]")
+        src = head + tail
+        assert "Fin 7" not in tail
     assert '"' not in src
     return src
