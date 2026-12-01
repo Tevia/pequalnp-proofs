@@ -1,0 +1,117 @@
+"""Value proofs for promise tables ("one active row and one active column": Represents an n x m table,
+FanInTwo, ReadsBack (n+m)) from the accepted proof V_meta_102313__k11.lean (Apache-2.0) as template.
+The search core is kept verbatim; the bridges are weakened to circuits that are right on the selected
+rows only (all of them promised rows), and the final section derives that from Represents."""
+import re
+import genkern, selection
+
+def promise_formulas(n, m, M):
+    cells = [(u, v) for u in range(n) for v in range(m) if (M >> (m * u + v)) & 1]
+    f_expr = genkern.nest([f"(x {u} && x {n + v})" for u, v in cells], "||")
+    ef_expr = genkern.nest([f"(rawP.getD {u} 0 &&& rawP.getD {n + v} 0)" for u, v in cells], "|||")
+    return f_expr, ef_expr
+
+def table_T(n, m, M):
+    """Total table whose bits at promised rows are the table entries (TG reads it at low rows)."""
+    T = 0
+    for u in range(n):
+        for v in range(m):
+            if (M >> (m * u + v)) & 1: T |= 1 << (2 ** u + 2 ** (n + v))
+    return T
+
+def generate(template_text, module_name, n, m, M, k, sel_enc, gates, out_wire):
+    N = n + m; T = table_T(n, m, M)
+    # start from the 7-input generator for data, segments, cases, witness slot and names, then rework
+    f_expr, ef_expr = promise_formulas(n, m, M)
+    src = template_text
+    assert genkern.TEMPLATE_MODULE in src
+    raw = list(sel_enc["rawP"])
+    data = [sel_enc["AA"], sel_enc["HX"], sel_enc["HY"]] + raw[:7] + [sel_enc["TG"]] + [0] * 14
+    for i, v in enumerate(data):
+        src, c = re.subn(rf"^def bigNat_{i} : Nat := .*$", f"def bigNat_{i} : Nat := {genkern.fmt_nat(v)}", src, count=1, flags=re.M); assert c == 1
+    extra = "\n".join(f"def bigNat_{25 + j} : Nat := {genkern.fmt_nat(v)}" for j, v in enumerate(raw[7:]))
+    if extra:
+        src = re.sub(r"^(def bigNat_24 : Nat := .*)$", lambda mt: mt.group(1) + "\n" + extra, src, count=1, flags=re.M)
+    cols = [f"bigNat_{3 + i}" for i in range(min(N, 7))] + [f"bigNat_{25 + j}" for j in range(max(0, N - 7))]
+    raw_old = "def rawP : List ℕ := [bigNat_3, bigNat_4, bigNat_5, bigNat_6, bigNat_7, bigNat_8, bigNat_9]"
+    assert src.count(raw_old) == 1
+    src = src.replace(raw_old, "def rawP : List ℕ := [" + ", ".join(cols) + "]")
+    src, c = re.subn(r"^def NN : Nat := \d+$", f"def NN : Nat := {sel_enc['NN']}", src, count=1, flags=re.M); assert c == 1
+    for name in ("segsX", "segsY"):
+        lst = "[" + ", ".join(f"({a}, {b})" for a, b in sel_enc[name]) + "]"
+        src, c = re.subn(rf"^def {name} : List \(ℕ × ℕ\) := \[.*\]$", f"def {name} : List (ℕ × ℕ) := {lst}", src, count=1, flags=re.M); assert c == 1
+    src, c = re.subn(r"^def f \(x : Fin 7 → Bool\) : Bool := .*$", f"def f (x : Fin {N} → Bool) : Bool := {f_expr}", src, count=1, flags=re.M); assert c == 1
+    src, c = re.subn(r"^def EF : ℕ := .*$", f"def EF : ℕ := {ef_expr}", src, count=1, flags=re.M); assert c == 1
+    start = src.index("set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\ntheorem k10t0ok")
+    end_marker = "  · exact k10t10)"; end = src.index(end_marker) + len(end_marker)
+    src = src[:start] + genkern.case_block(k - 1) + src[end:]
+    # arity and the weakened bridges (only the final section mentions them)
+    cut = src.index("lemma rawP_len")
+    head, tail = src[:cut], src[cut:]
+    tail = tail.replace("rawP.length = 7", f"rawP.length = {N}").replace("Fin 7", f"Fin {N}")
+    row = f"(fun v : Fin {N} => (rawP.getD v.val 0).testBit k)"
+    old_hyp1 = f"    (hf : ∀ y : Fin {N} → Bool, D.eval (List.ofFn y) = f y) :"
+    new_hyp1 = f"    (hf : ∀ k : ℕ, (mz 0).testBit k = true → D.eval (List.ofFn {row}) = f {row}) :"
+    old_hyp2 = f"    (hf : ∀ y : Fin {N} → Bool, Circuit.eval ⟨gates, o⟩ (List.ofFn y) = f y) :"
+    new_hyp2 = f"    (hf : ∀ k : ℕ, (mz 0).testBit k = true → Circuit.eval ⟨gates, o⟩ (List.ofFn {row}) = f {row}) :"
+    assert tail.count(old_hyp1) == 1 and tail.count(old_hyp2) == 1, (tail.count(old_hyp1), tail.count(old_hyp2))
+    tail = tail.replace(old_hyp1, new_hyp1).replace(old_hyp2, new_hyp2)
+    assert tail.count("      have h := hf (row k)\n") == 2
+    tail = tail.replace("      have h := hf (row k)\n", "      have h := hf k hk\n")
+    # replace everything from `section nin` with the promise final section
+    nin = tail.index("section nin")
+    A = f"(fun (i : Fin {n}) (j : Fin {m}) => Nat.testBit {M} ({m} * i.val + j.val))"
+    wit = ", ".join(f"⟨.{op}, [{', '.join(map(str, ins))}]⟩" for op, ins in gates)
+    mod = f"PEqualNP.Outside.{module_name}"
+    final = f"""section nin
+open PEqualNP.CircuitLowerBounds PEqualNP.MetaComplexity PEqualNP.Represents
+
+def Atab : Fin {n} → Fin {m} → Bool := {A}
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem sel_rows : ∀ k < 2 * NN, (mz 0).testBit k = true → ∃ u : Fin {n}, ∃ v : Fin {m},
+    List.ofFn {row} = oneEach u v ∧ f {row} = Atab u v := by
+  decide +kernel
+
+theorem lowerP (D : Circuit) (hD : FanInTwo D) (hr : Represents Atab D) : {k} ≤ D.size := by
+  have hf : ∀ k : ℕ, (mz 0).testBit k = true → D.eval (List.ofFn {row}) = f {row} := by
+    intro k hk
+    have hlt : k < 2 * NN := by
+      by_contra hge
+      have h0 : (mz 0).testBit k = false :=
+        Nat.testBit_lt_two_pow (lt_of_lt_of_le mz0_lt (Nat.pow_le_pow_right (by norm_num) (by omega)))
+      rw [h0] at hk
+      exact Bool.noConfusion hk
+    obtain ⟨u, v, h1, h2⟩ := sel_rows k hlt hk
+    rw [h1, h2]
+    exact hr u v
+  by_contra hlt
+  exact iroot D.size (by omega) (bridge D hD hf)
+
+def witness : Circuit := ⟨[{wit}], {out_wire}⟩
+
+set_option maxRecDepth 100000 in
+set_option maxHeartbeats 0 in
+theorem upperP : FanInTwo witness ∧ NestedCover.ReadsBack {N} witness ∧ witness.size ≤ {k} ∧ Represents Atab witness :=
+  ⟨by simp [witness, FanInTwo], by decide +kernel, by decide, by decide +kernel⟩
+
+end nin
+end {mod}
+
+theorem {mod} : (∃ C : PEqualNP.CircuitLowerBounds.Circuit,
+  PEqualNP.MetaComplexity.FanInTwo C ∧
+  PEqualNP.MetaComplexity.NestedCover.ReadsBack {N} C ∧
+  C.size ≤ {k} ∧
+  PEqualNP.Represents.Represents {A} C) ∧
+(∀ C : PEqualNP.CircuitLowerBounds.Circuit,
+  PEqualNP.MetaComplexity.FanInTwo C →
+  PEqualNP.MetaComplexity.NestedCover.ReadsBack {N} C →
+  PEqualNP.Represents.Represents {A} C →
+  {k} ≤ C.size) :=
+  ⟨⟨{mod}.witness, {mod}.upperP⟩, fun C hC _ hr => {mod}.lowerP C hC hr⟩
+"""
+    src = head + tail[:nin] + final
+    src = src.replace(genkern.TEMPLATE_MODULE, module_name)
+    assert '"' not in src and str(genkern.TEMPLATE_T) not in src
+    return src
