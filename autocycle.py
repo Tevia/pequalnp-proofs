@@ -63,6 +63,8 @@ def main(max_units=10, max_hours=3.0):
         finish_promise.run(["tools/pnp.sh", "release", unit, reason])
         cleanup_outside()
         log(f"  released {unit} ({reason})")
+        if reason == "other":
+            time.sleep(180)   # be gentle: no rapid take-and-release when the desk serves forms we cannot prove
     print("DONE without a checked proof", flush=True)
 
 if __name__ == '__main__':
