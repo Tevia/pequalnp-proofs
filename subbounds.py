@@ -67,3 +67,55 @@ def plan_hierarchy(S, n_lines, root_K, log=print, min_L=6):
         if r: costs["root_refuted"] = False; break
     else: costs["root_refuted"] = True
     return lvl2, lvl3, costs
+
+class _Budget(Exception): pass
+
+def refutes_b(S, Q, Z, K, limit):
+    """refutes() with a placement budget: True / False / None (budget exhausted)."""
+    orig = S.mid
+    def mid(*a, **k):
+        h = orig(*a, **k)
+        def hh(*x):
+            if S.nodes > limit: raise _Budget()
+            return h(*x)
+        return hh
+    S.mid = mid
+    try:
+        tot = 0
+        for t in range(K + 1):
+            S.nodes = 0
+            if S.chk([], Q, Z, K, t, FF, 1): return False
+            tot += S.nodes
+        return True
+    except _Budget:
+        return None
+    finally:
+        S.mid = orig
+
+def bound_b(S, Z, Q, k_max, limit):
+    L = 0
+    for K in range(0, k_max + 1):
+        r = refutes_b(S, Q, Z, K, limit)
+        if r is not True: break
+        L = K + 1
+    return L
+
+def plan_hierarchy_b(S, n_lines, root_K, limit=20_000_000, log=print, min_L=6):
+    import time
+    t0 = time.time(); lvl3 = []
+    for a in range(n_lines):
+        for b in range(a + 1, n_lines):
+            Z = (1 << a) | (1 << b)
+            if not pOk(S, Z, []): continue
+            L = bound_b(S, Z, [], root_K, limit)
+            if L >= min_L: lvl3.append((Z, L))
+    log(f"  level 3: {len(lvl3)} entries ({time.time()-t0:.0f}s)")
+    lvl2 = []
+    for a in range(n_lines):
+        Z = 1 << a
+        if not pOk(S, Z, []): continue
+        lem = [e for e in lvl3 if (e[0] & Z) == Z and e[0] != Z]
+        L = bound_b(S, Z, lem, root_K, limit)
+        if L >= min_L: lvl2.append((Z, L))
+        log(f"  level 2: line {a} -> {L} ({time.time()-t0:.0f}s)")
+    return lvl2, lvl3

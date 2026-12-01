@@ -20,7 +20,11 @@ def parse(template):
 def finish(unit, log=print):
     gap = json.load(open(f"{REPO}/.pnp/{unit}.json"))["gap"]
     n, m, M = parse(gap["template"])
-    k, gates, out, sel, T = promise_mirror.solve(n, m, M, k_from=1, k_to=gap.get("value_max", 16), log=lambda s: log("  " + s))
+    k_from = int(os.environ.get("PNP_KFROM", "1"))
+    if k_from > 1:
+        k, gates, out, sel, T = promise_mirror.solve_hier(n, m, M, k_from, min(15, gap.get("value_max", 15)), log=lambda s: log("  " + s))
+    else:
+        k, gates, out, sel, T = promise_mirror.solve(n, m, M, k_from=1, k_to=gap.get("value_max", 16), log=lambda s: log("  " + s))
     log(f"value {k}")
     num = unit.split('-')[-1]; mod = f"V_meta_{num}__k{k}"; path = f"{REPO}/lean/PEqualNP/Outside/{mod}.lean"
     rc, msg = run(["tools/pnp.sh", "value", unit, str(k)]); log("value: " + msg.strip()[-160:])
@@ -32,10 +36,10 @@ def finish(unit, log=print):
     S0, enc = subbounds.search_for(sel, T, [])
     masks = subbounds.line_masks(enc, n, m)
     S, enc = subbounds.search_for(sel, T, masks)
-    l2, l3, costs = subbounds.plan_hierarchy(S, n + m, k - 1, log=lambda s: None)
-    assert costs['root_refuted'], 'root not refuted with the sub-bounds'
-    big = max(v for kk, v in costs.items() if kk != 'root_refuted')
-    log(f'hierarchy: {len(l2)} level-2, {len(l3)} level-3 sub-bounds; largest theorem {big} placements')
+    l2, l3 = subbounds.plan_hierarchy_b(S, n + m, k - 1, log=log)
+    rt = [e for e in l2 + l3 if e[1] >= 6]
+    assert subbounds.refutes_b(S, rt, 0, k - 1, 50_000_000) is True, 'root not refuted with the sub-bounds'
+    log(f'hierarchy: {len(l2)} level-2, {len(l3)} level-3 sub-bounds')
     src = genpromise.generate(open(TEMPLATE).read(), mod, n, m, M, k, enc, gates, out, cut_masks=masks, entries={2: l2, 3: l3})
     body, sep2, _ = src.partition(f"theorem PEqualNP.Outside.{mod} :"); assert sep2
     full = f"PEqualNP.Outside.{mod}"

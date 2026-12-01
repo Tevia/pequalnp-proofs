@@ -11,10 +11,10 @@ def run(cmd, timeout=None):
     p = subprocess.run(cmd, cwd=REPO, env=env, capture_output=True, text=True, timeout=timeout)
     return p.returncode, p.stdout + p.stderr
 
-def exact_value(T, k_from=9, k_to=15, log=print):
+def exact_value(T, k_from=9, k_to=15, log=print, n=7):
     floor_sel = None
     for K in range(k_from, k_to + 1):
-        res, info = kerncegar.loop(T, K, node_limit=20_000_000, log=lambda m: log(f"  [K={K}] {m}"))
+        res, info = kerncegar.loop(T, K, n=n, node_limit=20_000_000, log=lambda m: log(f"  [K={K}] {m}"))
         if res == 'refuted':
             floor_sel = info; continue
         if res == 'circuit':

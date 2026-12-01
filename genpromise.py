@@ -19,7 +19,7 @@ def table_T(n, m, M):
             if (M >> (m * u + v)) & 1: T |= 1 << (2 ** u + 2 ** (n + v))
     return T
 
-def generate(template_text, module_name, n, m, M, k, sel_enc, gates, out_wire, cut_masks=(), entries=()):
+def generate(template_text, module_name, n, m, M, k, sel_enc, gates, out_wire, cut_masks=(), entries=(), monotone=False):
     N = n + m; T = table_T(n, m, M)
     # start from the 7-input generator for data, segments, cases, witness slot and names, then rework
     f_expr, ef_expr = promise_formulas(n, m, M)
@@ -115,6 +115,8 @@ theorem {mod} : (∃ C : PEqualNP.CircuitLowerBounds.Circuit,
   {k} ≤ C.size) :=
   ⟨⟨{mod}.witness, {mod}.upperP⟩, fun C hC _ hr => {mod}.lowerP C hC hr⟩
 """
+    if monotone:
+        final = monotone_final(final, mod, N, k)
     src = head + tail[:nin] + final
     src = src.replace(genkern.TEMPLATE_MODULE, module_name)
     assert '"' not in src and str(genkern.TEMPLATE_T) not in src
@@ -161,3 +163,21 @@ def add_entries2(src, entries):
     thms += ("theorem r2 : rt2.all (fun e => okE [] (pr rt3 e.1) e) = true := by\n"
              "  simp only [rt2, List.all_append, Bool.and_true, " + ", ".join(f"row2g{i}ok" for i in range(len(entries))) + "]\n")
     return src.replace(old_thm, thms)
+
+
+def monotone_final(final, mod, N, k):
+    """AND/OR-only statements: the witness is Monotone2; the floor comes from the FanInTwo bound."""
+    lemma = ("theorem mono_fan (D : Circuit) (h : Monotone2 D) : FanInTwo D := by\n"
+             "  intro g hg\n"
+             "  obtain ⟨hop, hlen⟩ := h g hg\n"
+             "  refine ⟨?_, hlen⟩\n"
+             "  rcases hop with hop | hop <;> simp [hop]\n\n")
+    final = final.replace("def witness : Circuit :=", lemma + "def witness : Circuit :=", 1)
+    old_up = f"theorem upperP : FanInTwo witness ∧ NestedCover.ReadsBack {N} witness ∧ witness.size ≤ {k} ∧ Represents Atab witness :=\n  ⟨by simp [witness, FanInTwo],"
+    new_up = f"theorem upperP : Monotone2 witness ∧ NestedCover.ReadsBack {N} witness ∧ witness.size ≤ {k} ∧ Represents Atab witness :=\n  ⟨by simp [witness, Monotone2],"
+    assert final.count(old_up) == 1; final = final.replace(old_up, new_up)
+    final = final.replace("PEqualNP.MetaComplexity.FanInTwo C", "PEqualNP.MetaComplexity.Monotone2 C")
+    old_ex = f"fun C hC _ hr => {mod}.lowerP C hC hr⟩"
+    new_ex = f"fun C hC _ hr => {mod}.lowerP C ({mod}.mono_fan C hC) hr⟩"
+    assert final.count(old_ex) == 1; final = final.replace(old_ex, new_ex)
+    return final
