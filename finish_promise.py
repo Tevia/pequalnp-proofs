@@ -28,7 +28,15 @@ def finish(unit, log=print):
     _, sep, rest = skel.partition(f"theorem PEqualNP.Outside.{mod} :")
     assert sep and rest.rstrip().endswith("sorry")
     stmt = rest.rstrip()[:-len("sorry")].rstrip(); assert stmt.endswith(":= by"); stmt = stmt[:-len(":= by")].rstrip()
-    src = genpromise.generate(open(TEMPLATE).read(), mod, n, m, M, k, selection.encode(sel, T), gates, out)
+    import subbounds
+    S0, enc = subbounds.search_for(sel, T, [])
+    masks = subbounds.line_masks(enc, n, m)
+    S, enc = subbounds.search_for(sel, T, masks)
+    l2, l3, costs = subbounds.plan_hierarchy(S, n + m, k - 1, log=lambda s: None)
+    assert costs['root_refuted'], 'root not refuted with the sub-bounds'
+    big = max(v for kk, v in costs.items() if kk != 'root_refuted')
+    log(f'hierarchy: {len(l2)} level-2, {len(l3)} level-3 sub-bounds; largest theorem {big} placements')
+    src = genpromise.generate(open(TEMPLATE).read(), mod, n, m, M, k, enc, gates, out, cut_masks=masks, entries={2: l2, 3: l3})
     body, sep2, _ = src.partition(f"theorem PEqualNP.Outside.{mod} :"); assert sep2
     full = f"PEqualNP.Outside.{mod}"
     final = body + f"theorem {full} :" + stmt + f" :=\n  ⟨⟨{full}.witness, {full}.upperP⟩, fun C hC _ hr => {full}.lowerP C hC hr⟩\n"

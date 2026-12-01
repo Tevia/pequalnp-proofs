@@ -19,14 +19,15 @@ def table_T(n, m, M):
             if (M >> (m * u + v)) & 1: T |= 1 << (2 ** u + 2 ** (n + v))
     return T
 
-def generate(template_text, module_name, n, m, M, k, sel_enc, gates, out_wire):
+def generate(template_text, module_name, n, m, M, k, sel_enc, gates, out_wire, cut_masks=(), entries=()):
     N = n + m; T = table_T(n, m, M)
     # start from the 7-input generator for data, segments, cases, witness slot and names, then rework
     f_expr, ef_expr = promise_formulas(n, m, M)
     src = template_text
     assert genkern.TEMPLATE_MODULE in src
     raw = list(sel_enc["rawP"])
-    data = [sel_enc["AA"], sel_enc["HX"], sel_enc["HY"]] + raw[:7] + [sel_enc["TG"]] + [0] * 14
+    cm = list(cut_masks) + [0] * (14 - len(cut_masks)); assert len(cm) == 14
+    data = [sel_enc["AA"], sel_enc["HX"], sel_enc["HY"]] + raw[:7] + [sel_enc["TG"]] + cm
     for i, v in enumerate(data):
         src, c = re.subn(rf"^def bigNat_{i} : Nat := .*$", f"def bigNat_{i} : Nat := {genkern.fmt_nat(v)}", src, count=1, flags=re.M); assert c == 1
     extra = "\n".join(f"def bigNat_{25 + j} : Nat := {genkern.fmt_nat(v)}" for j, v in enumerate(raw[7:]))
@@ -45,6 +46,9 @@ def generate(template_text, module_name, n, m, M, k, sel_enc, gates, out_wire):
     start = src.index("set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\ntheorem k10t0ok")
     end_marker = "  · exact k10t10)"; end = src.index(end_marker) + len(end_marker)
     src = src[:start] + genkern.case_block(k - 1) + src[end:]
+    lv = entries if isinstance(entries, dict) else {3: list(entries)}
+    src = add_entries(src, lv.get(3, []))
+    src = add_entries2(src, lv.get(2, []))
     # arity and the weakened bridges (only the final section mentions them)
     cut = src.index("lemma rawP_len")
     head, tail = src[:cut], src[cut:]
@@ -115,3 +119,45 @@ theorem {mod} : (∃ C : PEqualNP.CircuitLowerBounds.Circuit,
     src = src.replace(genkern.TEMPLATE_MODULE, module_name)
     assert '"' not in src and str(genkern.TEMPLATE_T) not in src
     return src
+
+
+def add_entries(src, entries):
+    """Level-3 sub-bounds (proved without lemmas), one group and one kernel theorem per entry."""
+    if not entries: return src
+    old_def = "def row3g0 : List (ℕ × ℕ) := []\ndef rt3 : List (ℕ × ℕ) := row3g0\n"
+    assert src.count(old_def) == 1
+    defs = "".join(f"def row3g{i} : List (ℕ × ℕ) := [({Z}, {L})]\n" for i, (Z, L) in enumerate(entries))
+    defs += "def rt3 : List (ℕ × ℕ) := " + " ++ ".join(f"row3g{i}" for i in range(len(entries))) + "\n"
+    src = src.replace(old_def, defs)
+    old_thm = ("set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\n"
+               "theorem row3g0ok : row3g0.all (fun e => okE [] (pr [] e.1) e) = true := by decide +kernel\n"
+               "theorem r3 : rt3.all (fun e => okE [] (pr [] e.1) e) = true := by\n"
+               "  simp only [rt3, List.all_append, Bool.and_true, row3g0ok]\n")
+    assert src.count(old_thm) == 1
+    thms = "".join("set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\n"
+                   f"theorem row3g{i}ok : row3g{i}.all (fun e => okE [] (pr [] e.1) e) = true := by decide +kernel\n"
+                   for i in range(len(entries)))
+    thms += ("theorem r3 : rt3.all (fun e => okE [] (pr [] e.1) e) = true := by\n"
+             "  simp only [rt3, List.all_append, Bool.and_true, " + ", ".join(f"row3g{i}ok" for i in range(len(entries))) + "]\n")
+    return src.replace(old_thm, thms)
+
+
+def add_entries2(src, entries):
+    """Level-2 sub-bounds: proved with the level-3 entries that refine them (pr rt3 e.1) as lemmas."""
+    if not entries: return src
+    old_def = "def row2g0 : List (ℕ × ℕ) := []\ndef rt2 : List (ℕ × ℕ) := row2g0\n"
+    assert src.count(old_def) == 1
+    defs = "".join(f"def row2g{i} : List (ℕ × ℕ) := [({Z}, {L})]\n" for i, (Z, L) in enumerate(entries))
+    defs += "def rt2 : List (ℕ × ℕ) := " + " ++ ".join(f"row2g{i}" for i in range(len(entries))) + "\n"
+    src = src.replace(old_def, defs)
+    old_thm = ("set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\n"
+               "theorem row2g0ok : row2g0.all (fun e => okE [] (pr rt3 e.1) e) = true := by decide +kernel\n"
+               "theorem r2 : rt2.all (fun e => okE [] (pr rt3 e.1) e) = true := by\n"
+               "  simp only [rt2, List.all_append, Bool.and_true, row2g0ok]\n")
+    assert src.count(old_thm) == 1
+    thms = "".join("set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\n"
+                   f"theorem row2g{i}ok : row2g{i}.all (fun e => okE [] (pr rt3 e.1) e) = true := by decide +kernel\n"
+                   for i in range(len(entries)))
+    thms += ("theorem r2 : rt2.all (fun e => okE [] (pr rt3 e.1) e) = true := by\n"
+             "  simp only [rt2, List.all_append, Bool.and_true, " + ", ".join(f"row2g{i}ok" for i in range(len(entries))) + "]\n")
+    return src.replace(old_thm, thms)
