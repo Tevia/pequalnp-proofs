@@ -24,7 +24,7 @@ def exact_value(T, k_from=9, k_to=15, log=print):
         raise SystemExit(f"inconclusive at K={K}: {res}")
     raise SystemExit("no circuit up to k_to")
 
-def finish(unit, T, k, gates, out, floor_sel, log=print):
+def finish(unit, T, k, gates, out, floor_sel, log=print, n=7):
     num = unit.split('-')[-1]; mod = f"V_meta_{num}__k{k}"
     path = f"{REPO}/lean/PEqualNP/Outside/{mod}.lean"
     rc, msg = run(["tools/pnp.sh", "value", unit, str(k)]); log("value: " + msg.strip()[-200:])
@@ -34,7 +34,7 @@ def finish(unit, T, k, gates, out, floor_sel, log=print):
     stmt = rest.rstrip()[:-len("sorry")].rstrip()
     assert stmt.endswith(":= by"); stmt = stmt[:-len(":= by")].rstrip()
     enc = selection.encode(floor_sel, T)
-    src = genkern.generate(open(TEMPLATE).read(), mod, T, k, enc, gates, out)
+    src = genkern.generate(open(TEMPLATE).read(), mod, T, k, enc, gates, out, n=n)
     body, sep2, _ = src.partition(f"theorem PEqualNP.Outside.{mod} :")
     assert sep2
     final = (body + f"theorem PEqualNP.Outside.{mod} :" + stmt + " := by\n"

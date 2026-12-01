@@ -108,11 +108,13 @@ def try_k(sel, T, K, n=7, node_limit=3_000_000, MM=69):
         if r: return 'open', t           # True without a recorded single-wire success
     return 'refuted', None
 
-def loop(T, K, n=7, seed=0, max_rounds=200, node_limit=3_000_000, log=print):
+def loop(T, K, n=7, seed=0, max_rounds=200, node_limit=3_000_000, log=print, init_frac=1.0):
     """CEGAR: grow pairs until the mirror refutes K, or a real K-gate circuit is found."""
     rnd = random.Random(seed)
     f = lambda r: (T >> r) & 1
     edges = set(seltest.boundary_edges(T, n, 1))
+    if init_frac < 1.0:
+        edges = set(rnd.sample(sorted(edges), max(1, int(len(edges) * init_frac))))
     singles = rnd.sample(range(2 ** n), 64)
     for rnd_i in range(max_rounds):
         sel = seltest.from_edges(sorted(edges), singles, n)
