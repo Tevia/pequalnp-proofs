@@ -12,9 +12,12 @@ def run(cmd, timeout=None):
     return p.returncode, p.stdout + p.stderr
 
 def parse(template):
-    mt = re.search(r"Represents \(fun \(i : Fin (\d+)\) \(j : Fin (\d+)\) => Nat\.testBit (\d+) \((\d+) \* i\.val \+ j\.val\)\)", template)
+    a = re.search(r"Represents \(fun \(i : Fin (\d+)\) \(j : Fin (\d+)\) => Nat\.testBit (\d+) \((\d+) \* i\.val \+ j\.val\)\)", template)
+    b = re.search(r"Represents \(fun \(i j : Fin (\d+)\) => Nat\.testBit (\d+) \((\d+) \* i\.val \+ j\.val\)\)", template)
+    if a: n, m, M, mm = map(int, a.groups())
+    else: n, M, mm = map(int, b.groups()); m = n
     rb = re.search(r"NestedCover\.ReadsBack (\d+) C", template)
-    n, m, M, mm = map(int, mt.groups()); assert mm == m and int(rb.group(1)) == n + m
+    assert mm == m and int(rb.group(1)) == n + m
     return n, m, M
 
 def finish(unit, log=print):
