@@ -6,8 +6,9 @@ from pysat.formula import IDPool
 from pysat.solvers import Cadical153
 from php_search import setup, up, rup, show
 
-def encode(M, N, L, T, sym=True, fixed_clauses=None, last_empty=True, width=None, useful=False):
+def encode(M, N, L, T, sym=True, fixed_clauses=None, last_empty=True, width=None, useful=False, allowed=None, axioms=(), allowed_at=None):
     NV, F, _ = setup(M, N)
+    F = list(F) + list(axioms)
     lits = [(v, s) for v in range(NV) for s in (True, False)]          # (var, positive?)
     neg = lambda l: (l[0], not l[1])
     fixed = []
@@ -20,7 +21,9 @@ def encode(M, N, L, T, sym=True, fixed_clauses=None, last_empty=True, width=None
         for v in range(NV): cl.append([-m(r, (v, True)), -m(r, (v, False))])
     if last_empty:
         for l in lits: cl.append([-m(L, l)])          # the last clause is empty
+    TT = T
     for s in range(1, L + 1):
+        T = TT.get(s, TT['default']) if isinstance(TT, dict) else TT
         # round 0: exactly the negations of the clause's literals
         for l in lits:
             cl.append([-Tv(s, 0, neg(l)), m(s, l)]); cl.append([Tv(s, 0, neg(l)), -m(s, l)])
@@ -57,16 +60,23 @@ def encode(M, N, L, T, sym=True, fixed_clauses=None, last_empty=True, width=None
             uses = [P.id(("U", s, t, r, l)) for s in range(r + 1, L + 1) for t in range(T) for l in lits]
             uses += [P.id(("KL", s, r)) for s in range(r + 1, L + 1)]
             cl.append(uses)
+    if allowed is not None:   # learned clauses use only these variables
+        for r in range(1, L + 1):
+            for v in range(NV):
+                if v not in allowed: cl.append([-m(r, (v, True))]); cl.append([-m(r, (v, False))])
+    for r, al in (allowed_at or {}).items():   # clause r uses only these variables
+        for v in range(NV):
+            if v not in al: cl.append([-m(r, (v, True))]); cl.append([-m(r, (v, False))])
     for r, lits_r in (fixed_clauses or {}).items():   # clauses fixed by the caller (exact contents)
         for l in lits:
             cl.append([m(r, l)] if l in lits_r else [-m(r, l)])
-    if sym and not fixed_clauses:   # symmetry breaking on the first clause: it mentions pigeon 0 and hole 0
+    if sym and not fixed_clauses and allowed is None:   # symmetry breaking on the first clause: it mentions pigeon 0 and hole 0
         cl.append([m(1, (0, True)), m(1, (0, False))])
     return P, cl, lits, NV, F
 
-def solve(M, N, L, T, log=print, fixed_clauses=None, last_empty=True, width=None, useful=False):
+def solve(M, N, L, T, log=print, sym=True, fixed_clauses=None, last_empty=True, width=None, useful=False, allowed=None, axioms=(), allowed_at=None):
     t0 = time.time()
-    P, cl, lits, NV, F = encode(M, N, L, T, fixed_clauses=fixed_clauses, last_empty=last_empty, width=width, useful=useful)
+    P, cl, lits, NV, F = encode(M, N, L, T, sym=sym and not axioms, fixed_clauses=fixed_clauses, last_empty=last_empty, width=width, useful=useful, allowed=allowed, axioms=axioms, allowed_at=allowed_at)
     log(f"PHP({M},{N}) L={L} T={T}: {P.top} vars, {len(cl)} clauses ({time.time()-t0:.0f}s)")
     with Cadical153(bootstrap_with=cl) as S:
         ok = S.solve()
