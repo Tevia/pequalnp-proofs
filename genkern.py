@@ -17,6 +17,10 @@ def fmt_nat(x):
         expr = f"Nat.lor (Nat.shiftLeft ({expr}) 64) {hex(c)}"
     return expr
 
+def is_monotone(T, n):
+    f = lambda r: (T >> r) & 1
+    return all(f(x) <= f(x | (1 << i)) for x in range(2 ** n) for i in range(n))
+
 def min_terms(T, n):
     f = lambda r: (T >> r) & 1
     assert all(f(x) <= f(x | (1 << i)) for x in range(2 ** n) for i in range(n)), "function must be monotone"
@@ -62,9 +66,31 @@ def generate(template_text, module_name, T, k, sel_enc, gates, out_wire, n=7):
         lst = "[" + ", ".join(f"({a}, {b})" for a, b in sel_enc[name]) + "]"
         src, c = re.subn(rf"^def {name} : List \(ℕ × ℕ\) := \[.*\]$", f"def {name} : List (ℕ × ℕ) := {lst}", src, count=1, flags=re.M); assert c == 1
     # 3. formula
-    f_expr, ef_expr = formulas(T, n)
-    src, c = re.subn(r"^def f \(x : Fin 7 → Bool\) : Bool := .*$", f"def f (x : Fin 7 → Bool) : Bool := {f_expr}", src, count=1, flags=re.M); assert c == 1  # arity fixed below
-    src, c = re.subn(r"^def EF : ℕ := .*$", f"def EF : ℕ := {ef_expr}", src, count=1, flags=re.M); assert c == 1
+    if is_monotone(T, n):
+        f_expr, ef_expr = formulas(T, n)
+        src, c = re.subn(r"^def f \(x : Fin 7 → Bool\) : Bool := .*$", f"def f (x : Fin 7 → Bool) : Bool := {f_expr}", src, count=1, flags=re.M); assert c == 1  # arity fixed below
+        src, c = re.subn(r"^def EF : ℕ := .*$", f"def EF : ℕ := {ef_expr}", src, count=1, flags=re.M); assert c == 1
+    else:
+        # Not monotone: f reads the table by its row index, EF is the table on the selected rows as a number,
+        # and f_bit is one kernel computation over the 2*NN selected bits.
+        idx = " + ".join(f"(if x {i} then {1 << i} else 0)" for i in range(n))
+        f_expr = f"Nat.testBit ({fmt_nat(T)}) ({idx})"
+        cols = list(sel_enc["rawP"])[:n]
+        EFv = 0
+        for b in range(2 * sel_enc["NN"]):
+            r = sum(((cols[i] >> b) & 1) << i for i in range(n))
+            EFv |= ((T >> r) & 1) << b
+        src, c = re.subn(r"^def f \(x : Fin 7 → Bool\) : Bool := .*$", f"def f (x : Fin 7 → Bool) : Bool := {f_expr}", src, count=1, flags=re.M); assert c == 1
+        src, c = re.subn(r"^def EF : ℕ := .*$", f"def EF : ℕ := {fmt_nat(EFv)}", src, count=1, flags=re.M); assert c == 1
+        old_proof = "  simp only [f, EF, Nat.testBit_or, Nat.testBit_and]\n  rfl\n"
+        assert src.count(old_proof) == 1
+        src = src.replace(old_proof, "  exact f_bit_all k hlt\n")
+        lemma = ("set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\n"
+                 "lemma f_bit_all : ∀ k, k < 2 * NN → EF.testBit k = f (fun v : Fin 7 => (rawP.getD v.val 0).testBit k) := by\n"
+                 "  decide +kernel\n")
+        anchor = "lemma f_bit (k : ℕ)"
+        assert src.count(anchor) == 1
+        src = src.replace(anchor, lemma + anchor)
     # 4. case theorems and root lemma (K = k - 1)
     start = src.index("set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\ntheorem k10t0ok")
     end_marker = "  · exact k10t10)"
