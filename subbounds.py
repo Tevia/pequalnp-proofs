@@ -142,3 +142,65 @@ def refutes_b_count(S, Q, Z, K, limit):
         return None, tot + S.nodes
     finally:
         S.mid = orig
+
+
+def pr_list(T, Z):
+    """Lean's pr: entries of T whose cut strictly contains Z."""
+    return [e for e in T if (Z & e[0]) == Z and Z != e[0]]
+
+def plan_hierarchy3_b(S, n_lines, root_K, lims=(3_000, 3_000, 3_000), log=print, min_L=6):
+    """Three levels of cuts for the template's rt3/rt2/rt1: line triples (no lemmas), line pairs (triples as
+    lemmas), single lines (pairs and triples as lemmas). Small per-step budgets keep each kernel search small."""
+    import time, itertools
+    t0 = time.time(); lim3, lim2, lim1 = lims
+    lv3 = []
+    for a, b, c in itertools.combinations(range(n_lines), 3):
+        Z = (1 << a) | (1 << b) | (1 << c)
+        if not pOk(S, Z, []): continue
+        L = bound_b(S, Z, [], root_K, lim3)
+        if L >= min_L: lv3.append((Z, L))
+    lv2 = []
+    for a, b in itertools.combinations(range(n_lines), 2):
+        Z = (1 << a) | (1 << b); lem = pr_list(lv3, Z)
+        if not pOk(S, Z, lem): continue
+        L = bound_b(S, Z, lem, root_K, lim2)
+        if L >= min_L: lv2.append((Z, L))
+    lv1 = []
+    for a in range(n_lines):
+        Z = 1 << a; lem = pr_list(lv2 + lv3, Z)
+        if not pOk(S, Z, lem): continue
+        L = bound_b(S, Z, lem, root_K, lim1)
+        if L >= min_L: lv1.append((Z, L))
+    log(f"  3-level plan: {len(lv1)}+{len(lv2)}+{len(lv3)} sub-bounds ({time.time()-t0:.0f}s)")
+    return lv1, lv2, lv3
+
+def cost3(S, lv1, lv2, lv3, root_K, root_limit=2_000_000):
+    """Total and largest kernel search per declaration, or None if the root is not refuted within the limit."""
+    cs = [refutes(S, [], Z, L - 1)[1] for Z, L in lv3]
+    cs += [refutes(S, pr_list(lv3, Z), Z, L - 1)[1] for Z, L in lv2]
+    cs += [refutes(S, pr_list(lv2 + lv3, Z), Z, L - 1)[1] for Z, L in lv1]
+    rt = [e for e in lv1 + lv2 + lv3 if e[1] >= 6]
+    per_t = []
+    for t in range(root_K + 1):
+        ok, c = refutes_b_count_t(S, rt, 0, root_K, t, root_limit)
+        if ok is not True: return None
+        per_t.append(c)
+    return sum(cs) + sum(per_t), max(cs + per_t)
+
+def refutes_b_count_t(S, Q, Z, K, t, limit):
+    orig = S.mid
+    def mid(*a, **k):
+        h = orig(*a, **k)
+        def hh(*x):
+            if S.nodes > limit: raise _Budget()
+            return h(*x)
+        return hh
+    S.mid = mid
+    try:
+        S.nodes = 0
+        if S.chk([], Q, Z, K, t, FF, 1): return False, S.nodes
+        return True, S.nodes
+    except _Budget:
+        return None, S.nodes
+    finally:
+        S.mid = orig

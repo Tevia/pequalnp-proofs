@@ -47,8 +47,13 @@ def generate(template_text, module_name, n, m, M, k, sel_enc, gates, out_wire, c
     end_marker = "  · exact k10t10)"; end = src.index(end_marker) + len(end_marker)
     src = src[:start] + genkern.case_block(k - 1) + src[end:]
     lv = entries if isinstance(entries, dict) else {3: list(entries)}
-    src = add_entries(src, lv.get(3, []))
-    src = add_entries2(src, lv.get(2, []))
+    if lv.get("groups"):
+        for level in (3, 2, 1):
+            src = add_level_groups(src, level, lv["groups"].get(level, []))
+    else:
+        src = add_entries(src, lv.get(3, []))
+        src = add_entries2(src, lv.get(2, []))
+        src = add_entries1(src, lv.get(1, []))
     # arity and the weakened bridges (only the final section mentions them)
     cut = src.index("lemma rawP_len")
     head, tail = src[:cut], src[cut:]
@@ -166,6 +171,53 @@ def add_entries2(src, entries):
              "  simp only [rt2, List.all_append, Bool.and_true, " + ", ".join(f"row2g{i}ok" for i in range(len(entries))) + "]\n")
     return src.replace(old_thm, thms)
 
+
+def add_entries1(src, entries):
+    """Level-1 sub-bounds (template rt1): proved with rt2 and rt3 entries that refine them as lemmas."""
+    if not entries: return src
+    old_def = "def row1g0 : List (ℕ × ℕ) := []\ndef rt1 : List (ℕ × ℕ) := row1g0\n"
+    assert src.count(old_def) == 1
+    defs = "".join(f"def row1g{i} : List (ℕ × ℕ) := [({Z}, {L})]\n" for i, (Z, L) in enumerate(entries))
+    defs += "def rt1 : List (ℕ × ℕ) := " + " ++ ".join(f"row1g{i}" for i in range(len(entries))) + "\n"
+    src = src.replace(old_def, defs)
+    old_thm = ("set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\n"
+               "theorem row1g0ok : row1g0.all (fun e => okE [] (pr (rt2 ++ rt3) e.1) e) = true := by decide +kernel\n"
+               "theorem r1 : rt1.all (fun e => okE [] (pr (rt2 ++ rt3) e.1) e) = true := by\n"
+               "  simp only [rt1, List.all_append, Bool.and_true, row1g0ok]\n")
+    assert src.count(old_thm) == 1
+    thms = "".join("set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\n"
+                   f"theorem row1g{i}ok : row1g{i}.all (fun e => okE [] (pr (rt2 ++ rt3) e.1) e) = true := by decide +kernel\n"
+                   for i in range(len(entries)))
+    thms += ("theorem r1 : rt1.all (fun e => okE [] (pr (rt2 ++ rt3) e.1) e) = true := by\n"
+             "  simp only [rt1, List.all_append, Bool.and_true, " + ", ".join(f"row1g{i}ok" for i in range(len(entries))) + "]\n")
+    return src.replace(old_thm, thms)
+
+LEVEL_LEMMAS = {3: "pr [] e.1", 2: "pr rt3 e.1", 1: "pr (rt2 ++ rt3) e.1"}
+
+def add_level_groups(src, level, groups):
+    """Sub-bounds of one template level, several entries per kernel theorem (groups: list of lists of (Z, L))."""
+    groups = [g_ for g_ in groups if g_]
+    if not groups: return src
+    lem = LEVEL_LEMMAS[level]; rt = f"rt{level}"; rg = f"row{level}g"
+    old_def = f"def {rg}0 : List (ℕ × ℕ) := []\ndef {rt} : List (ℕ × ℕ) := {rg}0\n"
+    assert src.count(old_def) == 1
+    defs = "".join(f"def {rg}{i} : List (ℕ × ℕ) := [" + ", ".join(f"({Z}, {L})" for Z, L in grp) + "]\n" for i, grp in enumerate(groups))
+    defs += f"def {rt} : List (ℕ × ℕ) := " + " ++ ".join(f"{rg}{i}" for i in range(len(groups))) + "\n"
+    src = src.replace(old_def, defs)
+    old_thm = ("set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\n"
+               f"theorem {rg}0ok : {rg}0.all (fun e => okE [] ({lem}) e) = true := by decide +kernel\n"
+               f"theorem r{level} : {rt}.all (fun e => okE [] ({lem}) e) = true := by\n"
+               f"  simp only [{rt}, List.all_append, Bool.and_true, {rg}0ok]\n")
+    old_thm = old_thm.replace("(pr [] e.1)", "(pr [] e.1)")
+    if src.count(old_thm) != 1:
+        old_thm = old_thm.replace(f"({lem})", lem if level == 3 else f"({lem})")
+    assert src.count(old_thm) == 1, f"level {level} theorem block not found"
+    thms = "".join("set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\n"
+                   f"theorem {rg}{i}ok : {rg}{i}.all (fun e => okE [] ({lem}) e) = true := by decide +kernel\n"
+                   for i in range(len(groups)))
+    thms += (f"set_option maxRecDepth 100000 in\ntheorem r{level} : {rt}.all (fun e => okE [] ({lem}) e) = true := by\n"
+             f"  simp only [{rt}, List.all_append, Bool.and_true, " + ", ".join(f"{rg}{i}ok" for i in range(len(groups))) + "]\n")
+    return src.replace(old_thm, thms)
 
 def monotone_final(final, mod, N, k):
     """AND/OR-only statements: the witness is Monotone2; the floor comes from the FanInTwo bound."""

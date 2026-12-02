@@ -155,15 +155,50 @@ def chunk_sel_rows(final, n, m, NN, chunk=150):
             body += f"  {step.replace(chr(10) + '    ', chr(10) + '  ')}"
     return final.replace(head, "".join(parts) + body)
 
+MAX_STEP = int(os.environ.get("PNP_MAX_STEP", "20000"))   # largest single kernel search (memory follows it)
+
+def plan3(S, n_lines, root_K, log, combos=((3_000, 3_000, 3_000), (3_000, 10_000, 30_000), (10_000, 10_000, 30_000), (3_000, 10_000, 10_000))):
+    """Three levels of cuts (template rt3/rt2/rt1); keep the plan whose largest kernel step is smallest."""
+    best = None
+    for lims in combos:
+        lv1, lv2, lv3 = subbounds.plan_hierarchy3_b(S, n_lines, root_K, lims=lims, log=lambda s: None)
+        c = subbounds.cost3(S, lv1, lv2, lv3, root_K)
+        log(f"3-level plan {lims}: {len(lv1)}+{len(lv2)}+{len(lv3)} sub-bounds, (total, largest) {c}")
+        if c is None: continue
+        if best is None or (c[1], c[0]) < (best[4], best[3]): best = (lv1, lv2, lv3, c[0], c[1])
+        if best[4] <= 5_000 and best[3] <= 60_000: break
+    if best is None: raise SystemExit("root not refuted with any three-level plan")
+    return best
+
+def pack(entries, costs, cap, max_groups=48):
+    """Greedy bins of entries whose kernel searches add up to at most `cap` nodes (raised if too many bins)."""
+    while True:
+        bins = []
+        for e, c in sorted(zip(entries, costs), key=lambda x: -x[1]):
+            for b in bins:
+                if b[0] + c <= cap: b[0] += c; b[1].append(e); break
+            else:
+                bins.append([c, [e]])
+        if len(bins) <= max_groups: return [b[1] for b in bins]
+        cap = int(cap * 1.5)
+
+def group_levels(S, l1, l2, l3, cap=3_000):
+    c3 = [subbounds.refutes(S, [], Z, L - 1)[1] for Z, L in l3]
+    c2 = [subbounds.refutes(S, subbounds.pr_list(l3, Z), Z, L - 1)[1] for Z, L in l2]
+    c1 = [subbounds.refutes(S, subbounds.pr_list(l2 + l3, Z), Z, L - 1)[1] for Z, L in l1]
+    return {3: pack(l3, c3, max(cap, max(c3, default=0))), 2: pack(l2, c2, max(cap, max(c2, default=0))),
+            1: pack(l1, c1, max(cap, max(c1, default=0)))}
+
 def build_proof(mod, n, m, M, k, gates, out, sel, T, stmt, imports, log, onenot=True, monotone=False):
     S0, enc0 = subbounds.search_for(sel, T, [])
     masks = subbounds.line_masks(enc0, n, m)
     S, encm = subbounds.search_for(sel, T, masks)
-    l2, l3, cost = plan_small(S, n + m, k - 1, log)
-    log(f"hierarchy: {len(l2)} level-2, {len(l3)} level-3 sub-bounds; kernel search nodes {cost}")
-    if cost > MAX_NODES: raise SystemExit(f"proof too heavy for the checker ({cost} search nodes)")
+    l1, l2, l3, cost, biggest = plan3(S, n + m, k - 1, log)
+    log(f"hierarchy: {len(l1)}+{len(l2)}+{len(l3)} sub-bounds; kernel search nodes {cost}, largest step {biggest}")
+    if cost > MAX_NODES or biggest > MAX_STEP:
+        raise SystemExit(f"proof too heavy for the checker ({cost} search nodes, largest step {biggest})")
     src = genpromise.generate(open(finish_promise.TEMPLATE).read(), mod, n, m, M, k, encm, gates, out,
-                              cut_masks=masks, entries={2: l2, 3: l3}, onenot=onenot, monotone=monotone)
+                              cut_masks=masks, entries={"groups": group_levels(S, l1, l2, l3)}, onenot=onenot, monotone=monotone)
     src = chunk_sel_rows(src, n, m, encm["NN"])
     body, sep, _ = src.partition(f"theorem PEqualNP.Outside.{mod} :"); assert sep
     # the unit's own imports replace the template's
