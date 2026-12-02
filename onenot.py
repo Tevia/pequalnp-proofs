@@ -44,6 +44,12 @@ def value_search(n, m, M, k_to, log, node_limit, k_from=1, plain_to=12):
             gates, out, t = info
             if K == k_from and K > 1: raise SystemExit("circuit at the first K tried; start lower")
             if not all(kerncegar.evaluate(N, gates, out, r) == g(r) for r in rows):
+                # the rebuild can drop a final NOT step: the circuit then computes the complement
+                if len(gates) < K and all(kerncegar.evaluate(N, gates, out, r) != g(r) for r in rows):
+                    gates = list(gates) + [('not', [out])]; out = N + len(gates) - 1
+                    if all(kerncegar.evaluate(N, gates, out, r) == g(r) for r in rows):
+                        log(f"  K={K}: restored the final NOT the rebuild dropped")
+                        return K, gates, out, sel, T
                 log(f"  K={K}: the mirror's circuit is right on the selection only; a real one is searched by SAT")
                 return K, None, None, sel, T
             return K, gates, out, sel, T
@@ -62,7 +68,7 @@ def solve(n, m, M, k_to, log, cap=1, sat_seconds=600, node_limit=60_000_000, k_f
         gates, out = circ
     return k, gates, out, sel, T
 
-MAX_NODES = int(os.environ.get("PNP_MAX_NODES", "120000"))   # total kernel search nodes per proof
+MAX_NODES = int(os.environ.get("PNP_MAX_NODES", "110000"))   # total kernel search nodes per proof
 
 def hierarchy_cost(S, l2, l3, root_K):
     c = sum(subbounds.refutes(S, [], Z, L - 1)[1] for Z, L in l3)
@@ -71,7 +77,7 @@ def hierarchy_cost(S, l2, l3, root_K):
     ok, cr = subbounds.refutes_b_count(S, [e for e in l2 + l3 if e[1] >= 6], 0, root_K, 2_000_000)
     return (c + cr) if ok else None
 
-def plan_small(S, n_lines, root_K, log, limits=(3_000, 10_000, 30_000)):
+def plan_small(S, n_lines, root_K, log, limits=(3_000, 5_000, 7_000, 10_000, 14_000, 20_000, 30_000)):
     """Sub-bounds planned with a small per-step budget keep every kernel search small; pick the cheapest."""
     best = None
     for lim in limits:
@@ -81,7 +87,45 @@ def plan_small(S, n_lines, root_K, log, limits=(3_000, 10_000, 30_000)):
         if cost is not None and (best is None or cost < best[2]): best = (l2, l3, cost)
         if best is not None and best[2] <= 40_000: break
     if best is None: raise SystemExit("root not refuted with any planned hierarchy")
+    if best[2] > 40_000:
+        best = refine(S, best[0], best[1], root_K, log)
     return best
+
+def refine(S, l2, l3, root_K, log, seconds=240):
+    """Greedy: lower or drop single sub-bounds while the total kernel search shrinks."""
+    t0 = time.time()
+    own3 = {}
+    def c3(Z, L):
+        if (Z, L) not in own3: own3[(Z, L)] = subbounds.refutes(S, [], Z, L - 1)[1]
+        return own3[(Z, L)]
+    def c2(Z, L, l3_):
+        return subbounds.refutes(S, [e for e in l3_ if (e[0] & Z) == Z and e[0] != Z], Z, L - 1)[1]
+    def croot(l2_, l3_):
+        ok, c = subbounds.refutes_b_count(S, [e for e in l2_ + l3_ if e[1] >= 6], 0, root_K, 400_000)
+        return c if ok else None
+    L3 = dict(l3); L2 = dict(l2)
+    cost2 = {Z: c2(Z, L, l3) for Z, L in l2}
+    cr = croot(l2, l3)
+    total = sum(c3(Z, L) for Z, L in l3) + sum(cost2.values()) + cr
+    improved = True
+    while improved and time.time() - t0 < seconds:
+        improved = False
+        for Z in sorted(L3, key=lambda z: -c3(z, L3[z])):
+            if time.time() - t0 > seconds: break
+            L = L3[Z]
+            trial = dict(L3)
+            if L - 1 >= 6: trial[Z] = L - 1
+            else: del trial[Z]
+            t3 = sorted(trial.items())
+            hit = [Z2 for Z2 in L2 if (Z & Z2) == Z2 and Z != Z2]
+            new2 = dict(cost2); new2.update({Z2: c2(Z2, L2[Z2], t3) for Z2 in hit})
+            r = croot(sorted(L2.items()), t3)
+            if r is None: continue
+            tot = sum(c3(z, l) for z, l in t3) + sum(new2.values()) + r
+            if tot < total:
+                L3, cost2, total, improved = trial, new2, tot, True
+    log(f"refined plan: total nodes {total} ({time.time()-t0:.0f}s)")
+    return sorted(L2.items()), sorted(L3.items()), total
 
 def chunk_sel_rows(final, n, m, NN, chunk=150):
     """Split the selected-rows theorem into chunks: one decide over all 2*NN points peaks ~2 GB in the kernel."""
