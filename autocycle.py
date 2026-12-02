@@ -2,7 +2,7 @@
 if the floor and a circuit meet, publish the branch and stop; otherwise release honestly and continue.
 Stops after `max_units` units, `max_hours` hours, or the first checked proof."""
 import sys, os, re, json, time, subprocess, threading, glob
-import triage_promise, finish_promise, finish_kern, publish
+import triage_promise, finish_promise, finish_kern, publish, onenot
 REPO = finish_promise.REPO
 SP = "/tmp/claude-0/-home-user-pequalnp-proofs/292e9f33-ebc4-5521-b55f-a750c1526ba9/scratchpad"
 OUT = os.path.join(SP, "autocycle.log")
@@ -10,8 +10,8 @@ OUT = os.path.join(SP, "autocycle.log")
 def log(s):
     with open(OUT, "a") as f: f.write(time.strftime("%H:%M:%S ", time.gmtime()) + s + "\n")
 
-def take():
-    rc, out = finish_promise.run(["tools/pnp.sh", "next", "--kind", "value"])
+def take(another=False):
+    rc, out = finish_promise.run(["tools/pnp.sh", "next", "--kind", "value"] + (["--another"] if another else []))
     mt = re.search(r"^UNIT\s+(L-[a-z]+-\d+) - (.*)$", out, re.M)
     lease = re.search(r"^LEASE\s+([0-9a-f-]{36})", out, re.M)
     return (mt.group(1), mt.group(2), lease.group(1)) if mt and lease else (None, out.strip().splitlines()[-1] if out.strip() else "", None)
@@ -25,8 +25,12 @@ def attempt(unit, title):
     gap = json.load(open(f"{REPO}/.pnp/{unit}.json"))["gap"]
     tpl = gap["template"]
     if "Represents" in tpl:
-        if "Monotone2" in tpl or "notCount" in tpl: return "SKIP restricted form (AND/OR-only or capped NOTs)"
-        return triage_promise.main(unit, log=lambda s: log("    " + s))
+        if "Monotone2" in tpl: return "SKIP restricted form (AND/OR-only)"
+        if "notCount" in tpl and "notCount C ≤ 1" not in tpl: return "SKIP restricted form (other NOT cap)"
+        try:
+            return onenot.main(unit, log=lambda s: log("    " + s))
+        except SystemExit as e:
+            return f"SKIP {e}"
     mt = re.search(r"HasCircuitSize (\d+) \(fun x : Fin \d+ → Bool => \((\d+) : ℕ\)", tpl)
     if not mt: return "SKIP unknown form"
     n, T = int(mt.group(1)), int(mt.group(2))
@@ -40,9 +44,10 @@ def attempt(unit, title):
 
 def main(max_units=10, max_hours=3.0):
     t_end = time.time() + max_hours * 3600
+    published = []
     for i in range(max_units):
         if time.time() > t_end: log("time limit reached"); break
-        unit, title, lease = take()
+        unit, title, lease = take(another=bool(published))
         if not unit:
             log(f"no unit: {title[:120]}; waiting 5 min"); time.sleep(300); continue
         log(f"took {unit}: {title[:110]}")
@@ -57,7 +62,11 @@ def main(max_units=10, max_hours=3.0):
             link = publish.publish(unit, rel, lease)
             log(f"  PUBLISHED {unit}: {link}")
             print("PUBLISHED", unit, link, flush=True)
-            return  # keep beating; the user opens the pull request, then release as submitted
+            published.append(unit)
+            if len(published) >= 2:
+                log("holding 2 checked proofs (the desk's capacity); stopping until their pull requests are opened")
+                break
+            continue  # keep beating it; the user opens the pull request, then release as submitted
         open(os.path.join(SP, f"stop-beat-{unit}"), "w").close()
         reason = "other" if res.startswith("SKIP restricted") or res.startswith("SKIP unknown") or res.startswith("SKIP more") else "out_of_time"
         finish_promise.run(["tools/pnp.sh", "release", unit, reason])
@@ -65,7 +74,7 @@ def main(max_units=10, max_hours=3.0):
         log(f"  released {unit} ({reason})")
         if reason == "other":
             time.sleep(180)   # be gentle: no rapid take-and-release when the desk serves forms we cannot prove
-    print("DONE without a checked proof", flush=True)
+    print("DONE", "published: " + (", ".join(published) if published else "none"), flush=True)
 
 if __name__ == '__main__':
     threading.stack_size(1 << 29)

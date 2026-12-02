@@ -19,7 +19,7 @@ def table_T(n, m, M):
             if (M >> (m * u + v)) & 1: T |= 1 << (2 ** u + 2 ** (n + v))
     return T
 
-def generate(template_text, module_name, n, m, M, k, sel_enc, gates, out_wire, cut_masks=(), entries=(), monotone=False):
+def generate(template_text, module_name, n, m, M, k, sel_enc, gates, out_wire, cut_masks=(), entries=(), monotone=False, onenot=False):
     N = n + m; T = table_T(n, m, M)
     # start from the 7-input generator for data, segments, cases, witness slot and names, then rework
     f_expr, ef_expr = promise_formulas(n, m, M)
@@ -117,6 +117,8 @@ theorem {mod} : (∃ C : PEqualNP.CircuitLowerBounds.Circuit,
 """
     if monotone:
         final = monotone_final(final, mod, N, k)
+    if onenot:
+        final = onenot_final(final, mod, N, k)
     src = head + tail[:nin] + final
     src = src.replace(genkern.TEMPLATE_MODULE, module_name)
     assert '"' not in src and str(genkern.TEMPLATE_T) not in src
@@ -179,5 +181,19 @@ def monotone_final(final, mod, N, k):
     final = final.replace("PEqualNP.MetaComplexity.FanInTwo C", "PEqualNP.MetaComplexity.Monotone2 C")
     old_ex = f"fun C hC _ hr => {mod}.lowerP C hC hr⟩"
     new_ex = f"fun C hC _ hr => {mod}.lowerP C ({mod}.mono_fan C hC) hr⟩"
+    assert final.count(old_ex) == 1; final = final.replace(old_ex, new_ex)
+    return final
+
+
+def onenot_final(final, mod, N, k):
+    """At most one NOT: the witness has notCount <= 1; the floor comes from the FanInTwo bound
+    (a circuit with at most one NOT is still a FanInTwo circuit)."""
+    old_up = (f"theorem upperP : FanInTwo witness ∧ NestedCover.ReadsBack {N} witness ∧ witness.size ≤ {k} ∧ Represents Atab witness :=\n"
+              "  ⟨by simp [witness, FanInTwo], by decide +kernel, by decide, by decide +kernel⟩")
+    new_up = (f"theorem upperP : FanInTwo witness ∧ NestedCover.ReadsBack {N} witness ∧ PEqualNP.NotBracket.notCount witness ≤ 1 ∧ witness.size ≤ {k} ∧ Represents Atab witness :=\n"
+              "  ⟨by simp [witness, FanInTwo], by decide +kernel, by decide +kernel, by decide, by decide +kernel⟩")
+    assert final.count(old_up) == 1; final = final.replace(old_up, new_up)
+    old_ex = f"fun C hC _ hr => {mod}.lowerP C hC hr⟩"
+    new_ex = f"fun C hC _ _ hr => {mod}.lowerP C hC hr⟩"
     assert final.count(old_ex) == 1; final = final.replace(old_ex, new_ex)
     return final
