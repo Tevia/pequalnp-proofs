@@ -119,3 +119,26 @@ def plan_hierarchy_b(S, n_lines, root_K, limit=20_000_000, log=print, min_L=6):
         if L >= min_L: lvl2.append((Z, L))
         log(f"  level 2: line {a} -> {L} ({time.time()-t0:.0f}s)")
     return lvl2, lvl3
+
+
+def refutes_b_count(S, Q, Z, K, limit):
+    """Like refutes_b, also returning the total node count: (True/False/None, nodes)."""
+    orig = S.mid
+    def mid(*a, **k):
+        h = orig(*a, **k)
+        def hh(*x):
+            if S.nodes > limit: raise _Budget()
+            return h(*x)
+        return hh
+    S.mid = mid
+    tot = 0
+    try:
+        for t in range(K + 1):
+            S.nodes = 0
+            if S.chk([], Q, Z, K, t, FF, 1): return False, tot + S.nodes
+            tot += S.nodes
+        return True, tot
+    except _Budget:
+        return None, tot + S.nodes
+    finally:
+        S.mid = orig

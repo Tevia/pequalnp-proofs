@@ -31,8 +31,9 @@ def sat_cap(n, m, M, s, cap, seconds):
     if p.is_alive(): p.terminate(); return "timeout", None
     return q.get() if not q.empty() else ("error", None)
 
-def value_search(n, m, M, k_to, log, node_limit, k_from=1, plain_to=11):
-    """Least K with a circuit: the plain mirror up to `plain_to`, then the sub-bound hierarchy (sound pruning)."""
+def value_search(n, m, M, k_to, log, node_limit, k_from=1, plain_to=12):
+    """Least K with a circuit by the plain mirror, up to `plain_to`. Above that, the proof's sub-bound
+    hierarchy cannot be planned in reasonable time on 6x6 tables, so the unit is out of our reach."""
     import kerncegar
     N, rows, g, T, sel = promise_mirror.build(n, m, M)
     for K in range(k_from, min(plain_to, k_to) + 1):
@@ -43,41 +44,83 @@ def value_search(n, m, M, k_to, log, node_limit, k_from=1, plain_to=11):
             gates, out, t = info
             if K == k_from and K > 1: raise SystemExit("circuit at the first K tried; start lower")
             if not all(kerncegar.evaluate(N, gates, out, r) == g(r) for r in rows):
-                raise SystemExit(f"K={K}: mirror circuit wrong on promised rows")
+                log(f"  K={K}: the mirror's circuit is right on the selection only; a real one is searched by SAT")
+                return K, None, None, sel, T
             return K, gates, out, sel, T
-        k_from = K; break
-    else:
-        k_from = min(plain_to, k_to) + 1
-    for K in range(k_from, k_to + 1):
-        try:
-            return promise_mirror.solve_hier(n, m, M, K, K, log=lambda s: log("  " + s))
-        except SystemExit as e:
-            if "no value found" in str(e): continue      # K refuted with the hierarchy
-            raise
-    raise SystemExit("no value found up to k_to")
+        raise SystemExit(f"K={K}: search over budget")
+    raise SystemExit(f"value above {min(plain_to, k_to)}: beyond our reach")
 
 def solve(n, m, M, k_to, log, cap=1, sat_seconds=600, node_limit=60_000_000, k_from=1):
     """Returns (k, gates, out, sel, T) with a k-gate circuit of at most `cap` NOTs and a refutable k-1."""
     k, gates, out, sel, T = value_search(n, m, M, k_to, log, node_limit, k_from)
-    log(f"general value {k}; mirror circuit has {nots(gates)} NOT gates")
-    if cap is not None and nots(gates) > cap:
-        st, circ = sat_cap(n, m, M, k, cap, sat_seconds)
-        log(f"SAT for {k} gates with at most {cap} NOT: {st}")
-        if st != "sat": raise SystemExit(f"no {k}-gate circuit with at most {cap} NOT found ({st})")
+    log(f"floor {k}; mirror circuit: " + ("none valid" if gates is None else f"{nots(gates)} NOT gates"))
+    if gates is None or (cap is not None and nots(gates) > cap):
+        c = cap if cap is not None else k
+        st, circ = sat_cap(n, m, M, k, c, sat_seconds)
+        log(f"SAT for {k} gates with at most {c} NOT: {st}")
+        if st != "sat": raise SystemExit(f"no {k}-gate circuit with at most {c} NOT found ({st})")
         gates, out = circ
     return k, gates, out, sel, T
+
+MAX_NODES = int(os.environ.get("PNP_MAX_NODES", "120000"))   # total kernel search nodes per proof
+
+def hierarchy_cost(S, l2, l3, root_K):
+    c = sum(subbounds.refutes(S, [], Z, L - 1)[1] for Z, L in l3)
+    for Z, L in l2:
+        c += subbounds.refutes(S, [e for e in l3 if (e[0] & Z) == Z and e[0] != Z], Z, L - 1)[1]
+    ok, cr = subbounds.refutes_b_count(S, [e for e in l2 + l3 if e[1] >= 6], 0, root_K, 2_000_000)
+    return (c + cr) if ok else None
+
+def plan_small(S, n_lines, root_K, log, limits=(3_000, 10_000, 30_000)):
+    """Sub-bounds planned with a small per-step budget keep every kernel search small; pick the cheapest."""
+    best = None
+    for lim in limits:
+        l2, l3 = subbounds.plan_hierarchy_b(S, n_lines, root_K, limit=lim, log=lambda s: None)
+        cost = hierarchy_cost(S, l2, l3, root_K)
+        log(f"plan with step budget {lim}: {len(l2)}+{len(l3)} sub-bounds, total nodes {cost}")
+        if cost is not None and (best is None or cost < best[2]): best = (l2, l3, cost)
+        if best is not None and best[2] <= 40_000: break
+    if best is None: raise SystemExit("root not refuted with any planned hierarchy")
+    return best
+
+def chunk_sel_rows(final, n, m, NN, chunk=150):
+    """Split the selected-rows theorem into chunks: one decide over all 2*NN points peaks ~2 GB in the kernel."""
+    N = n + m
+    row = lambda kk: f"(fun v : Fin {N} => (rawP.getD v.val 0).testBit {kk})"
+    head = (f"set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\n"
+            f"theorem sel_rows : ∀ k < 2 * NN, (mz 0).testBit k = true → ∃ u : Fin {n}, ∃ v : Fin {m},\n"
+            f"    List.ofFn {row('k')} = oneEach u v ∧ f {row('k')} = Atab u v := by\n  decide +kernel\n")
+    assert final.count(head) == 1, "sel_rows block not found"
+    total = 2 * NN; starts = list(range(0, total, chunk))
+    parts = []
+    for i, a in enumerate(starts):
+        ln = min(chunk, total - a); kk = f"(k + {a})"
+        parts.append(f"set_option maxRecDepth 100000 in\nset_option maxHeartbeats 0 in\n"
+                     f"theorem sel_rows_c{i} : ∀ k < {ln}, (mz 0).testBit {kk} = true → ∃ u : Fin {n}, ∃ v : Fin {m},\n"
+                     f"    List.ofFn {row(kk)} = oneEach u v ∧ f {row(kk)} = Atab u v := by\n  decide +kernel\n\n")
+    body = (f"theorem sel_rows : ∀ k < 2 * NN, (mz 0).testBit k = true → ∃ u : Fin {n}, ∃ v : Fin {m},\n"
+            f"    List.ofFn {row('k')} = oneEach u v ∧ f {row('k')} = Atab u v := by\n"
+            f"  intro k hk\n  have hNN : 2 * NN = {total} := by decide\n  rw [hNN] at hk\n")
+    for i, a in enumerate(starts):
+        b = min(a + chunk, total)
+        step = (f"have h := sel_rows_c{i} (k - {a}) (by omega)\n"
+                f"    rw [Nat.sub_add_cancel (by omega : {a} ≤ k)] at h\n    exact h\n")
+        if i < len(starts) - 1:
+            body += f"  by_cases h{i} : k < {b}\n  · {step}"
+        else:
+            body += f"  {step.replace(chr(10) + '    ', chr(10) + '  ')}"
+    return final.replace(head, "".join(parts) + body)
 
 def build_proof(mod, n, m, M, k, gates, out, sel, T, stmt, imports, log, onenot=True, monotone=False):
     S0, enc0 = subbounds.search_for(sel, T, [])
     masks = subbounds.line_masks(enc0, n, m)
     S, encm = subbounds.search_for(sel, T, masks)
-    l2, l3 = subbounds.plan_hierarchy_b(S, n + m, k - 1, log=log)
-    rt = [e for e in l2 + l3 if e[1] >= 6]
-    if subbounds.refutes_b(S, rt, 0, k - 1, 50_000_000) is not True:
-        raise SystemExit("root not refuted with the hierarchy")
-    log(f"hierarchy: {len(l2)} level-2, {len(l3)} level-3 sub-bounds")
+    l2, l3, cost = plan_small(S, n + m, k - 1, log)
+    log(f"hierarchy: {len(l2)} level-2, {len(l3)} level-3 sub-bounds; kernel search nodes {cost}")
+    if cost > MAX_NODES: raise SystemExit(f"proof too heavy for the checker ({cost} search nodes)")
     src = genpromise.generate(open(finish_promise.TEMPLATE).read(), mod, n, m, M, k, encm, gates, out,
                               cut_masks=masks, entries={2: l2, 3: l3}, onenot=onenot, monotone=monotone)
+    src = chunk_sel_rows(src, n, m, encm["NN"])
     body, sep, _ = src.partition(f"theorem PEqualNP.Outside.{mod} :"); assert sep
     # the unit's own imports replace the template's
     lines = body.split("\n"); i = 0
